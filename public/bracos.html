@@ -53091,10 +53091,10 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 document.body.prepend(renderer.domElement);
 renderer.domElement.style.position = 'fixed';
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x1c180c);
-scene.fog = new THREE.Fog(0x1c180c, 6, 30);
+scene.background = new THREE.Color(0x7ec8f5);   // céu de dia
+scene.fog = new THREE.Fog(0xbfe4fa, 25, 90);
 const camera = new THREE.PerspectiveCamera(85, 1, 0.05, 200);
-scene.add(new THREE.HemisphereLight(0xc8d0ff, 0x553344, 0.9));
+scene.add(new THREE.HemisphereLight(0xcfeaff, 0x8a7a4a, 1.1));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, {left:-15, right:15, top:15, bottom:-15, near:1, far:60});
@@ -53108,42 +53108,47 @@ function resize(){
 }
 addEventListener('resize', resize); resize();
 
-// ---------- Labirinto sem fim ----------
-// Cada célula do grid abre passagem para o norte OU para o leste (algoritmo "binary tree"),
-// escolhido por um hash fixo da posição: o labirinto é infinito, sempre igual e sempre conectado.
-const C = 4, WALL_H = 3, T = 0.3, RAD = 6;
-function hash(x, z){
-  let n = Math.imul(x, 374761393) + Math.imul(z, 668265263);
-  n = Math.imul(n ^ (n >>> 13), 1274126177);
-  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+// ---------- Labirinto grande e fechado (sem saída) ----------
+// N×N células geradas uma vez com "recursive backtracker" (semente fixa): todo canto é alcançável,
+// e o contorno inteiro é parede, então não existe saída.
+const C = 4, WALL_H = 3, T = 0.3, N = 30, RAD = 3;
+let seed = 20261207;
+const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const H = Array.from({length:N}, () => Array(N+1).fill(true));  // H[i][j]: parede em z=j*C, x de i*C a (i+1)*C
+const Vw = Array.from({length:N+1}, () => Array(N).fill(true)); // Vw[i][j]: parede em x=i*C, z de j*C a (j+1)*C
+{
+  const seen = Array.from({length:N}, () => Array(N).fill(false)), stack = [[0,0]]; seen[0][0] = true;
+  while (stack.length){
+    const [i,j] = stack[stack.length-1];
+    const opts = [[i,j-1],[i,j+1],[i-1,j],[i+1,j]].filter(([a,b]) => a>=0 && b>=0 && a<N && b<N && !seen[a][b]);
+    if (!opts.length){ stack.pop(); continue; }
+    const [a,b] = opts[Math.floor(rnd()*opts.length)];
+    if (b < j) H[i][j] = false; else if (b > j) H[i][b] = false; else if (a < i) Vw[i][j] = false; else Vw[a][j] = false;
+    seen[a][b] = true; stack.push([a,b]);
+  }
 }
 const floorBox = {x1:-1e9, x2:1e9, z1:-1e9, z2:1e9, top:0, bot:-10};
-let boxes = [floorBox], mazeCell = null;
-const wallMat = new THREE.MeshStandardMaterial({color:0xf5d63a, roughness:0.85, emissive:0x5a4a00});
-scene.add(new THREE.AmbientLight(0xfff2c0, 0.6));
-const wallMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), wallMat, 2*(2*RAD+1)**2);
-wallMesh.castShadow = wallMesh.receiveShadow = true; scene.add(wallMesh);
-const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({color:0x8a7f63, roughness:1}));
-floorMesh.rotation.x = -Math.PI/2; floorMesh.receiveShadow = true; scene.add(floorMesh);
-function buildMaze(ci, cj){
-  boxes = [floorBox];
-  const m = new THREE.Matrix4(); let n = 0;
-  const add = (x1, x2, z1, z2) => {
-    boxes.push({x1, x2, z1, z2, top:WALL_H, bot:0});
-    m.makeScale(x2-x1, WALL_H, z2-z1).setPosition((x1+x2)/2, WALL_H/2, (z1+z2)/2);
-    wallMesh.setMatrixAt(n++, m);
-  };
-  for (let i = ci-RAD; i <= ci+RAD; i++) for (let j = cj-RAD; j <= cj+RAD; j++){
-    const north = hash(i, j) < 0.5;   // passagem para o norte (-z); senão para o leste (+x)
-    if (!north) add(i*C - T/2, (i+1)*C + T/2, j*C - T/2, j*C + T/2);          // parede norte
-    if (north)  add((i+1)*C - T/2, (i+1)*C + T/2, j*C - T/2, (j+1)*C + T/2);  // parede leste
-  }
-  wallMesh.count = n; wallMesh.instanceMatrix.needsUpdate = true;
+const allWalls = [];
+for (let i = 0; i < N; i++) for (let j = 0; j <= N; j++) if (H[i][j]) allWalls.push({x1:i*C - T/2, x2:(i+1)*C + T/2, z1:j*C - T/2, z2:j*C + T/2, top:WALL_H, bot:0});
+for (let i = 0; i <= N; i++) for (let j = 0; j < N; j++) if (Vw[i][j]) allWalls.push({x1:i*C - T/2, x2:i*C + T/2, z1:j*C - T/2, z2:(j+1)*C + T/2, top:WALL_H, bot:0});
+const wallMat = new THREE.MeshStandardMaterial({color:0xf7d83a, roughness:0.8, emissive:0x4a3c00});
+const wallMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), wallMat, allWalls.length);
+{
+  const m = new THREE.Matrix4();
+  allWalls.forEach((w, k) => { m.makeScale(w.x2-w.x1, WALL_H, w.z2-w.z1).setPosition((w.x1+w.x2)/2, WALL_H/2, (w.z1+w.z2)/2); wallMesh.setMatrixAt(k, m); });
 }
+wallMesh.castShadow = wallMesh.receiveShadow = true; scene.add(wallMesh);
+scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(N*C + 200, N*C + 200), new THREE.MeshStandardMaterial({color:0x9bc46a, roughness:1}));
+floorMesh.rotation.x = -Math.PI/2; floorMesh.position.set(N*C/2, 0, N*C/2); floorMesh.receiveShadow = true; scene.add(floorMesh);
+// para a física, só as paredes perto do jogador
+let boxes = [floorBox], mazeCell = null;
 function updateMaze(){
   const ci = Math.floor(body.x / C), cj = Math.floor(body.z / C), key = ci + ',' + cj;
-  if (key !== mazeCell){ mazeCell = key; buildMaze(ci, cj); }
-  floorMesh.position.set(body.x, 0, body.z);
+  if (key === mazeCell) return;
+  mazeCell = key;
+  const x1 = (ci-RAD)*C, x2 = (ci+RAD+1)*C, z1 = (cj-RAD)*C, z2 = (cj+RAD+1)*C;
+  boxes = [floorBox, ...allWalls.filter(w => w.x2 > x1 && w.x1 < x2 && w.z2 > z1 && w.z1 < z2)];
 }
 
 // ---------- Personagem ----------
@@ -53168,7 +53173,7 @@ const armMeshes = armColors.map(c => {
 const V = THREE.Vector3;
 let body, vel, arms, dead, yaw = 0, pitch = -0.35;
 function reset(){
-  body = new V(C/2, 1.5, C/2); vel = new V();
+  body = new V((N/2+0.5)*C, 1.5, (N/2+0.5)*C); vel = new V();
   arms = [0,1].map(i => ({dir: new V(i ? 0.3 : -0.3, -1, 0).normalize(), len: ARM_MIN, plant: null}));
   dead = false; yaw = 0; pitch = -0.35; msg('');
 }
@@ -53355,7 +53360,7 @@ function draw(){
     uctx.fillStyle = col; uctx.beginPath(); uctx.arc(h.x + j.dx*JR, h.y + j.dy*JR, 26, 0, 7); uctx.fill();
     uctx.globalAlpha = 1;
   }
-  document.getElementById('d').textContent = Math.max(0, Math.round(Math.hypot(body.x - C/2, body.z - C/2)));
+  document.getElementById('d').textContent = Math.max(0, Math.round(Math.hypot(body.x - (N/2+0.5)*C, body.z - (N/2+0.5)*C)));
 }
 
 let last = performance.now();
