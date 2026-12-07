@@ -3,212 +3,247 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Braços — ande e pule com os braços</title>
+<title>Braços 3D — ande e pule com os braços</title>
 <style>
-  html,body{margin:0;height:100%;background:#1b1d2b;overflow:hidden;font-family:system-ui,sans-serif;color:#eee}
+  html,body{margin:0;height:100%;background:#1b1d2b;overflow:hidden;font-family:system-ui,sans-serif;color:#eee;touch-action:none;user-select:none;-webkit-user-select:none}
   canvas{display:block;touch-action:none}
-  body{touch-action:none;user-select:none;-webkit-user-select:none}
-  #hud{font-size:12px!important}
+  #ui{position:fixed;inset:0}
+  #hud{position:fixed;top:10px;left:12px;font-size:12px;line-height:1.5;background:#0008;padding:8px 12px;border-radius:8px;pointer-events:none}
+  #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;font-size:36px;font-weight:700;pointer-events:none;text-shadow:0 3px 8px #000}
   #rb{position:fixed;top:10px;right:12px;font-size:22px;padding:6px 14px;border-radius:10px;border:0;background:#0008;color:#fff}
-  #hud{position:fixed;top:10px;left:12px;font-size:14px;line-height:1.5;background:#0008;padding:8px 12px;border-radius:8px}
-  #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:700;pointer-events:none;text-shadow:0 3px 8px #000}
   b{color:#ffd166}
 </style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
 </head>
 <body>
-<canvas id="c"></canvas>
+<canvas id="ui"></canvas>
 <div id="hud">
   <b style="color:#4cc9f0">Joystick esquerdo</b> = braço esquerdo · <b style="color:#f72585">direito</b> = braço direito<br>
-  Aponte o braço com o joystick. Empurre até a borda para esticar e pular!<br>
+  Andar: empurre o joystick para frente e puxe para trás (remada).<br>Pular: puxe o joystick até a borda de trás, o braço estica e te lança para frente!<br>
+  Teclado: WASD / setas apontam · Espaço estica · R reinicia<br>
   Tempo: <span id="t">0.0</span>s · Distância: <span id="d">0</span>m
 </div>
 <div id="msg"></div>
 <button id="rb">↻</button>
-<script>
-const cv = document.getElementById('c'), ctx = cv.getContext('2d');
-function resize(){ cv.width = innerWidth; cv.height = innerHeight; }
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- Cena ----------
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.shadowMap.enabled = true;
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+renderer.domElement.style.position = 'fixed';
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x3a3566);
+scene.fog = new THREE.Fog(0x3a3566, 25, 70);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
+scene.add(new THREE.HemisphereLight(0xc8d0ff, 0x553344, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, {left:-15, right:15, top:15, bottom:-15, near:1, far:60});
+scene.add(sun, sun.target);
+
+const ui = document.getElementById('ui'), uctx = ui.getContext('2d');
+function resize(){
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  ui.width = innerWidth; ui.height = innerHeight;
+}
 addEventListener('resize', resize); resize();
 
-const keys = {};
-addEventListener('keydown', e => { keys[e.code] = true; if (e.code.startsWith('Arrow') || e.code==='Space') e.preventDefault(); if (e.code==='KeyR') reset(); });
-addEventListener('keyup', e => keys[e.code] = false);
+// ---------- Fase: caixas [x1,x2,z1,z2,topo] (descem até y=-10) ----------
+const boxes = [
+  [-4, 4,  -25,  6, 0],
+  [-4, 4,  -32,-25, 0.9],
+  [-4, 4,  -38,-32, 2],
+  // buraco
+  [-4, 4,  -50,-40.5, 0],
+  [-1, 1,  -47.5,-46.5, 1],     // obstáculo
+  [-4, 4,  -55,-50, 1.4],
+  [-3, 3,  -60,-55, 3],
+  [-4, 4,  -82,-60, 1.4],
+].map(([x1,x2,z1,z2,top]) => ({x1,x2,z1,z2,top,bot:-10}));
+const GOAL_Z = -76;
 
-// Terreno: retângulos sólidos [x, y(topo), largura, altura]
-const G = 500;
-const solids = [
-  [-400, G, 1400, 400],
-  [-460, G-600, 60, 1000],      // parede inicial
-  [1000, G-40, 300, 440],
-  [1300, G-90, 250, 490],
-  [1640, G, 400, 400],          // depois de um buraco
-  [2150, G-60, 200, 460],
-  [2450, G-140, 180, 540],
-  [2730, G-60, 600, 460],
-  [3020, G-130, 40, 70],        // obstáculo
-  [3400, G-20, 900, 420],
-];
-const GOAL_X = 4100;
-function solidTop(x, y){ // devolve topo do bloco que contém (x,y), ou null
-  for (const s of solids) if (x>=s[0] && x<=s[0]+s[2] && y>=s[1] && y<=s[1]+s[3]) return s;
-  return null;
+const grass = new THREE.MeshStandardMaterial({color:0x6bbf59});
+const dirt = new THREE.MeshStandardMaterial({color:0x5a4236});
+for (const b of boxes){
+  const w = b.x2-b.x1, d = b.z2-b.z1, h = b.top-b.bot;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [dirt,dirt,grass,dirt,dirt,dirt]);
+  m.position.set((b.x1+b.x2)/2, (b.top+b.bot)/2, (b.z1+b.z2)/2);
+  m.receiveShadow = m.castShadow = true; scene.add(m);
 }
+const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,4), new THREE.MeshStandardMaterial({color:0xdddddd}));
+pole.position.set(0, 1.4+2, GOAL_Z); scene.add(pole);
+const flag = new THREE.Mesh(new THREE.BoxGeometry(1.4,0.8,0.05), new THREE.MeshStandardMaterial({color:0xffd166}));
+flag.position.set(0.75, 1.4+3.5, GOAL_Z); scene.add(flag);
 
-const R = 22, ARM_MIN = 34, ARM_MAX = 78, GRAV = 1500;
-let body, arms, time, won, dead;
+// ---------- Personagem ----------
+const R = 0.5, ARM_MIN = 0.8, ARM_MAX = 1.8, GRAV = 30, MAX_TILT = 1.25;
+const bodyMesh = new THREE.Mesh(new THREE.SphereGeometry(R, 32, 16), new THREE.MeshStandardMaterial({color:0xffd166}));
+bodyMesh.castShadow = true; scene.add(bodyMesh);
+const eyeMat = new THREE.MeshStandardMaterial({color:0x222222});
+for (const s of [-1,1]){
+  const e = new THREE.Mesh(new THREE.SphereGeometry(0.07), eyeMat);
+  e.position.set(0.17*s, 0.12, -0.46); bodyMesh.add(e);
+}
+const armColors = [0x4cc9f0, 0xf72585];
+const armMeshes = armColors.map(c => {
+  const mat = new THREE.MeshStandardMaterial({color:c});
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.1,1), mat);
+  const hand = new THREE.Mesh(new THREE.SphereGeometry(0.18), mat.clone());
+  arm.castShadow = hand.castShadow = true; scene.add(arm, hand);
+  return {arm, hand};
+});
+
+const V = THREE.Vector3;
+let body, vel, arms, time, won, dead;
 function reset(){
-  body = {x:100, y:G-80, vx:0, vy:0};
-  arms = [
-    {ang: Math.PI*0.6, len: ARM_MIN, plant:null, color:'#4cc9f0', l:'KeyA', r:'KeyD', ext:'KeyW'},
-    {ang: Math.PI*0.4, len: ARM_MIN, plant:null, color:'#f72585', l:'ArrowLeft', r:'ArrowRight', ext:'ArrowUp'},
-  ];
+  body = new V(0, 1.5, 0); vel = new V();
+  arms = [0,1].map(i => ({dir: new V(i ? 0.3 : -0.3, -1, 0).normalize(), len: ARM_MIN, plant: null}));
   time = 0; won = false; dead = false; msg('');
 }
-function msg(t){ document.getElementById('msg').textContent = t; }
+function msg(t){ document.getElementById('msg').innerHTML = t; }
 reset();
 document.getElementById('rb').onclick = reset;
 
-// Joysticks virtuais (toque ou mouse)
+// ---------- Controles ----------
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code.startsWith('Arrow') || e.code==='Space') e.preventDefault(); if (e.code==='KeyR') reset(); });
+addEventListener('keyup', e => keys[e.code] = false);
 const JR = 60;
-const joys = [{side:0,id:null,cx:0,cy:0,dx:0,dy:0},{side:1,id:null,cx:0,cy:0,dx:0,dy:0}];
-function joyHome(j){ return {x: j.side ? cv.width-110 : 110, y: cv.height-120}; }
-cv.addEventListener('pointerdown', e => {
-  const j = joys[e.clientX < cv.width/2 ? 0 : 1];
+const joys = [0,1].map(side => ({side, id:null, cx:0, cy:0, dx:0, dy:0}));
+const joyHome = j => ({x: j.side ? ui.width-110 : 110, y: ui.height-120});
+ui.addEventListener('pointerdown', e => {
+  const j = joys[e.clientX < ui.width/2 ? 0 : 1];
   if (j.id !== null) return;
   j.id = e.pointerId; j.cx = e.clientX; j.cy = e.clientY; j.dx = j.dy = 0;
-  cv.setPointerCapture(e.pointerId);
+  ui.setPointerCapture(e.pointerId);
 });
-cv.addEventListener('pointermove', e => {
+ui.addEventListener('pointermove', e => {
   for (const j of joys) if (j.id === e.pointerId){
     let dx = (e.clientX-j.cx)/JR, dy = (e.clientY-j.cy)/JR, m = Math.hypot(dx,dy);
     if (m > 1){ dx/=m; dy/=m; }
     j.dx = dx; j.dy = dy;
   }
 });
-function joyUp(e){ for (const j of joys) if (j.id === e.pointerId){ j.id = null; j.dx = j.dy = 0; } }
-cv.addEventListener('pointerup', joyUp); cv.addEventListener('pointercancel', joyUp);
+const joyUp = e => { for (const j of joys) if (j.id === e.pointerId){ j.id = null; j.dx = j.dy = 0; } };
+ui.addEventListener('pointerup', joyUp); ui.addEventListener('pointercancel', joyUp);
 
+function input(i){
+  const j = joys[i];
+  let x = j.dx, y = j.dy, ext = Math.hypot(x,y) > 0.92;
+  const k = i ? ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'] : ['KeyA','KeyD','KeyW','KeyS'];
+  const kx = (keys[k[1]]?1:0)-(keys[k[0]]?1:0), ky = (keys[k[3]]?1:0)-(keys[k[2]]?1:0);
+  if (kx || ky){ const m = Math.hypot(kx,ky); x = kx/m*0.85; y = ky/m*0.85; }
+  if (keys.Space) ext = true;
+  return {x, y, ext};
+}
+
+// ---------- Física ----------
+function boxAt(p){
+  for (const b of boxes) if (p.x>=b.x1 && p.x<=b.x2 && p.z>=b.z1 && p.z<=b.z2 && p.y<=b.top && p.y>=b.bot) return b;
+  return null;
+}
 function step(dt){
   if (won) return;
   time += dt;
-  const px = body.x, py = body.y;
-  body.vy += GRAV*dt;
-  body.vx *= Math.pow(0.6, dt);
-  body.x += body.vx*dt; body.y += body.vy*dt;
+  const prev = body.clone();
+  vel.y -= GRAV*dt;
+  vel.x *= Math.pow(0.6, dt); vel.z *= Math.pow(0.6, dt);
+  body.addScaledVector(vel, dt);
 
   let constrained = false;
-  for (const a of arms){
-    // controles: girar e esticar
-    const rot = 4.2*dt;
-    if (keys[a.l]) a.ang -= rot;
-    if (keys[a.r]) a.ang += rot;
-    const j = joys[arms.indexOf(a)], m = Math.hypot(j.dx, j.dy);
-    if (j.id !== null && m > 0.3){
-      let diff = Math.atan2(j.dy, j.dx) - a.ang;
-      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-      a.ang += Math.sign(diff) * Math.min(Math.abs(diff), 5*dt);
-    }
-    const target = (keys[a.ext] || m > 0.92) ? ARM_MAX : ARM_MIN;
-    a.len += Math.sign(target - a.len) * Math.min(Math.abs(target - a.len), 420*dt);
+  const wants = [];
+  arms.forEach((a, i) => {
+    const inp = input(i), m = Math.min(1, Math.hypot(inp.x, inp.y));
+    const active = m > 0.25 || inp.ext;   // braço solto fica relaxado e não segura o corpo
+    // joystick → direção do braço: centro = para baixo, borda = inclinado MAX_TILT
+    const tilt = m*MAX_TILT, h = m > 0.01 ? Math.sin(tilt)/m : 0;
+    const target = new V(inp.x*h, -Math.cos(tilt), inp.y*h).normalize();
+    a.dir.lerp(target, Math.min(1, 7*dt)).normalize();
+    const tl = inp.ext ? ARM_MAX : ARM_MIN;
+    a.len += Math.sign(tl-a.len) * Math.min(Math.abs(tl-a.len), 9.5*dt);
 
-    const dx = Math.cos(a.ang), dy = Math.sin(a.ang);
-    let hx = body.x + dx*a.len, hy = body.y + dy*a.len;
-
+    if (!active){ a.plant = null; a.armed = false; return; }
     if (a.plant){
-      // mão presa no chão: o corpo se move para manter o braço no ângulo/comprimento
-      const bx = a.plant.x - dx*a.len, by = a.plant.y - dy*a.len;
-      // solta se a mão sair de cima da superfície (braço apontando para cima demais)
-      if (dy < 0.05 || by > body.y + 25) { a.plant = null; }
-      else { body.x = bx; body.y = Math.min(by, body.y); constrained = true; }
+      const want = a.plant.clone().addScaledVector(a.dir, -a.len);
+      if (a.dir.y > -0.05 || want.y < body.y - 0.6) a.plant = null;
+      else wants.push(want);
     }
     if (!a.plant){
-      const s = solidTop(hx, hy);
-      if (s && dy > 0.05){
-        a.plant = {x: hx, y: s[1]};
-        body.y = s[1] - dy*a.len; body.x = s[1] === hy ? body.x : body.x;
-        constrained = true;
-      }
+      // a mão só se apoia ao entrar no chão vindo de cima (como uma remada)
+      const hand = body.clone().addScaledVector(a.dir, a.len), b = boxAt(hand);
+      if (!b) a.armed = true;
+      else if ((a.armed || a.len < tl - 0.05) && a.dir.y < -0.05){ a.plant = new V(hand.x, b.top, hand.z); wants.push(hand.set(body.x, b.top - a.dir.y*a.len, body.z)); a.armed = false; }
     }
+  });
+  if (wants.length){
+    const avg = new V(); wants.forEach(w => avg.add(w)); avg.divideScalar(wants.length);
+    body.x = avg.x; body.z = avg.z; body.y = Math.max(avg.y, body.y); constrained = true;
   }
 
-  // corpo colide com o terreno
-  for (const s of solids){
-    const cx = Math.max(s[0], Math.min(body.x, s[0]+s[2]));
-    const cy = Math.max(s[1], Math.min(body.y, s[1]+s[3]));
-    const ddx = body.x - cx, ddy = body.y - cy, d = Math.hypot(ddx, ddy);
-    if (d < R && d > 0){
-      body.x += ddx/d*(R-d); body.y += ddy/d*(R-d);
-      if (ddy < 0) { body.vx *= 0.85; }
-      constrained = true;
-    }
+  for (const b of boxes){
+    const c = new V(
+      THREE.MathUtils.clamp(body.x, b.x1, b.x2),
+      THREE.MathUtils.clamp(body.y, b.bot, b.top),
+      THREE.MathUtils.clamp(body.z, b.z1, b.z2));
+    const d = body.clone().sub(c), L = d.length();
+    if (L < R && L > 0){ body.addScaledVector(d, (R-L)/L); constrained = true; }
   }
 
   if (constrained){
-    // velocidade = deslocamento real (assim o empurrão dos braços vira impulso)
-    body.vx = (body.x - px)/dt; body.vy = (body.y - py)/dt;
-    const sp = Math.hypot(body.vx, body.vy), MAX = 900;
-    if (sp > MAX){ body.vx *= MAX/sp; body.vy *= MAX/sp; }
+    vel.copy(body).sub(prev).divideScalar(dt);
+    if (vel.length() > 20) vel.setLength(20);
   }
-
-  if (body.y > G + 600 && !dead){ dead = true; msg('Caiu! Aperte R'); }
-  if (body.x > GOAL_X && !won){ won = true; msg(`Chegou! ${time.toFixed(1)}s — R para jogar de novo`); }
+  if (body.y < -15 && !dead){ dead = true; msg('Caiu!<br><small>Toque ↻ ou aperte R</small>'); }
+  if (body.z < GOAL_Z && !won){ won = true; msg(`Chegou! ${time.toFixed(1)}s<br><small>↻ para jogar de novo</small>`); }
 }
 
-let camX = 0, camY = 0;
+// ---------- Desenho ----------
+const camPos = new V(0, 5, 8), up = new V(0,1,0);
 function draw(){
-  const W = cv.width, H = cv.height;
-  camX += (body.x - W*0.4 - camX)*0.1;
-  camY += (body.y - H*0.55 - camY)*0.1;
-  const sky = ctx.createLinearGradient(0,0,0,H);
-  sky.addColorStop(0,'#2b2f55'); sky.addColorStop(1,'#5a4b7a');
-  ctx.fillStyle = sky; ctx.fillRect(0,0,W,H);
-  ctx.save(); ctx.translate(-Math.round(camX), -Math.round(camY));
+  camPos.lerp(new V(body.x*0.5, body.y+4, body.z+7.5), 0.08);
+  camera.position.copy(camPos); camera.lookAt(body.x, body.y+0.3, body.z-3);
+  sun.position.set(body.x+6, body.y+15, body.z+4); sun.target.position.copy(body);
 
-  for (const s of solids){
-    ctx.fillStyle = '#3d2f2a'; ctx.fillRect(s[0], s[1], s[2], s[3]);
-    ctx.fillStyle = '#6bbf59'; ctx.fillRect(s[0], s[1], s[2], 8);
-  }
-  // bandeira
-  ctx.fillStyle = '#ddd'; ctx.fillRect(GOAL_X, G-20-120, 5, 120);
-  ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.moveTo(GOAL_X+5, G-140); ctx.lineTo(GOAL_X+55, G-125); ctx.lineTo(GOAL_X+5, G-110); ctx.fill();
+  bodyMesh.position.copy(body);
+  arms.forEach((a, i) => {
+    const {arm, hand} = armMeshes[i];
+    const sh = body.clone().add(new V(i ? 0.38 : -0.38, 0, 0));
+    const hp = a.plant ? a.plant.clone() : body.clone().addScaledVector(a.dir, a.len);
+    const seg = hp.clone().sub(sh), L = Math.max(0.01, seg.length());
+    arm.position.copy(sh).addScaledVector(seg, 0.5);
+    arm.scale.set(1, L, 1);
+    arm.quaternion.setFromUnitVectors(up, seg.normalize());
+    hand.position.copy(hp);
+    hand.material.emissive.setHex(a.plant ? 0x555555 : 0);
+  });
+  renderer.render(scene, camera);
 
-  // braços
-  for (const a of arms){
-    const hx = a.plant ? a.plant.x : body.x + Math.cos(a.ang)*a.len;
-    const hy = a.plant ? a.plant.y : body.y + Math.sin(a.ang)*a.len;
-    ctx.strokeStyle = a.color; ctx.lineWidth = 9; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(body.x, body.y); ctx.lineTo(hx, hy); ctx.stroke();
-    ctx.fillStyle = a.plant ? '#fff' : a.color;
-    ctx.beginPath(); ctx.arc(hx, hy, 8, 0, Math.PI*2); ctx.fill();
-  }
-  // corpo
-  ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(body.x, body.y, R, 0, Math.PI*2); ctx.fill();
-  ctx.fillStyle = '#222';
-  const look = body.vx > 5 ? 4 : body.vx < -5 ? -4 : 0;
-  ctx.beginPath(); ctx.arc(body.x-7+look, body.y-5, 3, 0, 7); ctx.arc(body.x+7+look, body.y-5, 3, 0, 7); ctx.fill();
-  ctx.restore();
-
-  // joysticks
+  uctx.clearRect(0, 0, ui.width, ui.height);
   for (const j of joys){
-    const h = j.id !== null ? {x:j.cx, y:j.cy} : joyHome(j), col = arms[j.side].color;
-    ctx.globalAlpha = 0.35; ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(h.x, h.y, JR, 0, 7); ctx.fill();
-    ctx.globalAlpha = 0.8; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(h.x, h.y, JR*0.92, 0, 7); ctx.stroke();
-    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(h.x + j.dx*JR, h.y + j.dy*JR, 26, 0, 7); ctx.fill();
-    ctx.globalAlpha = 1;
+    const h = j.id !== null ? {x:j.cx, y:j.cy} : joyHome(j), col = j.side ? '#f72585' : '#4cc9f0';
+    uctx.globalAlpha = 0.35; uctx.fillStyle = col;
+    uctx.beginPath(); uctx.arc(h.x, h.y, JR, 0, 7); uctx.fill();
+    uctx.globalAlpha = 0.8; uctx.strokeStyle = '#fff'; uctx.lineWidth = 2;
+    uctx.beginPath(); uctx.arc(h.x, h.y, JR*0.92, 0, 7); uctx.stroke();
+    uctx.fillStyle = col; uctx.beginPath(); uctx.arc(h.x + j.dx*JR, h.y + j.dy*JR, 26, 0, 7); uctx.fill();
+    uctx.globalAlpha = 1;
   }
-
   document.getElementById('t').textContent = time.toFixed(1);
-  document.getElementById('d').textContent = Math.max(0, Math.round((body.x-100)/40));
+  document.getElementById('d').textContent = Math.max(0, Math.round(-body.z));
 }
 
 let last = performance.now();
 function loop(now){
-  let dt = Math.min(0.05, (now-last)/1000); last = now;
-  const sub = 4; for (let i=0;i<sub;i++) step(dt/sub);
+  const dt = Math.min(0.05, (now-last)/1000); last = now;
+  for (let i=0; i<4; i++) step(dt/4);
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+window.__game = {get body(){return body}, joys, get arms(){return arms}};
 </script>
 </body>
 </html>
