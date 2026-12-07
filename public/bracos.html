@@ -21,7 +21,7 @@
   Andar: empurre o joystick para frente e volte ao centro (remada).<br>
   Pular: puxe para trás. Puxão fraco = pulinho, puxão forte e rápido = pulo alto. Os dois braços juntos pulam mais.<br>
   Teclado: WASD / setas · Espaço estica · Q/E giram a visão · R reinicia<br>
-  </span>Tempo: <span id="t">0.0</span>s · Distância: <span id="d">0</span>m
+  </span>Distância do início: <span id="d">0</span>m
 </div>
 <div id="msg"></div>
 <button id="rb">↻</button>
@@ -53091,8 +53091,8 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 document.body.prepend(renderer.domElement);
 renderer.domElement.style.position = 'fixed';
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x3a3566);
-scene.fog = new THREE.Fog(0x3a3566, 25, 70);
+scene.background = new THREE.Color(0x1c180c);
+scene.fog = new THREE.Fog(0x1c180c, 6, 30);
 const camera = new THREE.PerspectiveCamera(85, 1, 0.05, 200);
 scene.add(new THREE.HemisphereLight(0xc8d0ff, 0x553344, 0.9));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
@@ -53108,32 +53108,43 @@ function resize(){
 }
 addEventListener('resize', resize); resize();
 
-// ---------- Fase: caixas [x1,x2,z1,z2,topo] (descem até y=-10) ----------
-const boxes = [
-  [-4, 4,  -25,  6, 0],
-  [-4, 4,  -32,-25, 0.9],
-  [-4, 4,  -38,-32, 2],
-  // buraco
-  [-4, 4,  -50,-40.5, 0],
-  [-1, 1,  -47.5,-46.5, 1],     // obstáculo
-  [-4, 4,  -55,-50, 1.4],
-  [-3, 3,  -60,-55, 3],
-  [-4, 4,  -82,-60, 1.4],
-].map(([x1,x2,z1,z2,top]) => ({x1,x2,z1,z2,top,bot:-10}));
-const GOAL_Z = -76;
-
-const grass = new THREE.MeshStandardMaterial({color:0x6bbf59});
-const dirt = new THREE.MeshStandardMaterial({color:0x5a4236});
-for (const b of boxes){
-  const w = b.x2-b.x1, d = b.z2-b.z1, h = b.top-b.bot;
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [dirt,dirt,grass,dirt,dirt,dirt]);
-  m.position.set((b.x1+b.x2)/2, (b.top+b.bot)/2, (b.z1+b.z2)/2);
-  m.receiveShadow = m.castShadow = true; scene.add(m);
+// ---------- Labirinto sem fim ----------
+// Cada célula do grid abre passagem para o norte OU para o leste (algoritmo "binary tree"),
+// escolhido por um hash fixo da posição: o labirinto é infinito, sempre igual e sempre conectado.
+const C = 4, WALL_H = 3, T = 0.3, RAD = 6;
+function hash(x, z){
+  let n = Math.imul(x, 374761393) + Math.imul(z, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
-const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,4), new THREE.MeshStandardMaterial({color:0xdddddd}));
-pole.position.set(0, 1.4+2, GOAL_Z); scene.add(pole);
-const flag = new THREE.Mesh(new THREE.BoxGeometry(1.4,0.8,0.05), new THREE.MeshStandardMaterial({color:0xffd166}));
-flag.position.set(0.75, 1.4+3.5, GOAL_Z); scene.add(flag);
+const floorBox = {x1:-1e9, x2:1e9, z1:-1e9, z2:1e9, top:0, bot:-10};
+let boxes = [floorBox], mazeCell = null;
+const wallMat = new THREE.MeshStandardMaterial({color:0xf5d63a, roughness:0.85, emissive:0x5a4a00});
+scene.add(new THREE.AmbientLight(0xfff2c0, 0.6));
+const wallMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), wallMat, 2*(2*RAD+1)**2);
+wallMesh.castShadow = wallMesh.receiveShadow = true; scene.add(wallMesh);
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({color:0x8a7f63, roughness:1}));
+floorMesh.rotation.x = -Math.PI/2; floorMesh.receiveShadow = true; scene.add(floorMesh);
+function buildMaze(ci, cj){
+  boxes = [floorBox];
+  const m = new THREE.Matrix4(); let n = 0;
+  const add = (x1, x2, z1, z2) => {
+    boxes.push({x1, x2, z1, z2, top:WALL_H, bot:0});
+    m.makeScale(x2-x1, WALL_H, z2-z1).setPosition((x1+x2)/2, WALL_H/2, (z1+z2)/2);
+    wallMesh.setMatrixAt(n++, m);
+  };
+  for (let i = ci-RAD; i <= ci+RAD; i++) for (let j = cj-RAD; j <= cj+RAD; j++){
+    const north = hash(i, j) < 0.5;   // passagem para o norte (-z); senão para o leste (+x)
+    if (!north) add(i*C - T/2, (i+1)*C + T/2, j*C - T/2, j*C + T/2);          // parede norte
+    if (north)  add((i+1)*C - T/2, (i+1)*C + T/2, j*C - T/2, (j+1)*C + T/2);  // parede leste
+  }
+  wallMesh.count = n; wallMesh.instanceMatrix.needsUpdate = true;
+}
+function updateMaze(){
+  const ci = Math.floor(body.x / C), cj = Math.floor(body.z / C), key = ci + ',' + cj;
+  if (key !== mazeCell){ mazeCell = key; buildMaze(ci, cj); }
+  floorMesh.position.set(body.x, 0, body.z);
+}
 
 // ---------- Personagem ----------
 const R = 0.5, HR = 0.16, ARM_MIN = 0.8, ARM_MAX = 1.8, GRAV = 30, MAX_TILT = 1.25;
@@ -53155,11 +53166,11 @@ const armMeshes = armColors.map(c => {
 });
 
 const V = THREE.Vector3;
-let body, vel, arms, time, won, dead, yaw = 0, pitch = -0.35;
+let body, vel, arms, dead, yaw = 0, pitch = -0.35;
 function reset(){
-  body = new V(0, 1.5, 0); vel = new V();
+  body = new V(C/2, 1.5, C/2); vel = new V();
   arms = [0,1].map(i => ({dir: new V(i ? 0.3 : -0.3, -1, 0).normalize(), len: ARM_MIN, plant: null}));
-  time = 0; won = false; dead = false; yaw = 0; pitch = -0.35; msg('');
+  dead = false; yaw = 0; pitch = -0.35; msg('');
 }
 function msg(t){ document.getElementById('msg').innerHTML = t; }
 reset();
@@ -53234,8 +53245,6 @@ function boxAt(p){
   return null;
 }
 function step(dt){
-  if (won) return;
-  time += dt;
   if (keys.KeyQ) yaw += 2*dt;
   if (keys.KeyE) yaw -= 2*dt;
   const right = new V(Math.cos(yaw), 0, -Math.sin(yaw)), back = new V(Math.sin(yaw), 0, Math.cos(yaw));
@@ -53311,7 +53320,6 @@ function step(dt){
     if (vel.length() > 16) vel.setLength(16);
   }
   if (body.y < -15 && !dead){ dead = true; msg('Caiu!<br><small>Toque ↻ ou aperte R</small>'); }
-  if (body.z < GOAL_Z && !won){ won = true; msg(`Chegou! ${time.toFixed(1)}s<br><small>↻ para jogar de novo</small>`); }
 }
 
 // ---------- Desenho ----------
@@ -53347,13 +53355,13 @@ function draw(){
     uctx.fillStyle = col; uctx.beginPath(); uctx.arc(h.x + j.dx*JR, h.y + j.dy*JR, 26, 0, 7); uctx.fill();
     uctx.globalAlpha = 1;
   }
-  document.getElementById('t').textContent = time.toFixed(1);
-  document.getElementById('d').textContent = Math.max(0, Math.round(-body.z));
+  document.getElementById('d').textContent = Math.max(0, Math.round(Math.hypot(body.x - C/2, body.z - C/2)));
 }
 
 let last = performance.now();
 function loop(now){
   const dt = Math.min(0.05, (now-last)/1000); last = now;
+  updateMaze();
   for (let i=0; i<4; i++) step(dt/4);
   draw(); requestAnimationFrame(loop);
 }
