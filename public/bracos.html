@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Braços — ande e pule com os braços</title>
+<style>
+  html,body{margin:0;height:100%;background:#1b1d2b;overflow:hidden;font-family:system-ui,sans-serif;color:#eee}
+  canvas{display:block}
+  #hud{position:fixed;top:10px;left:12px;font-size:14px;line-height:1.5;background:#0008;padding:8px 12px;border-radius:8px}
+  #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:700;pointer-events:none;text-shadow:0 3px 8px #000}
+  b{color:#ffd166}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <b style="color:#4cc9f0">Braço esquerdo</b>: A / D girar · W esticar<br>
+  <b style="color:#f72585">Braço direito</b>: ← / → girar · ↑ esticar<br>
+  Apoie as mãos no chão e gire para andar. Estique rápido para pular! · R reinicia<br>
+  Tempo: <span id="t">0.0</span>s · Distância: <span id="d">0</span>m
+</div>
+<div id="msg"></div>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+function resize(){ cv.width = innerWidth; cv.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code.startsWith('Arrow') || e.code==='Space') e.preventDefault(); if (e.code==='KeyR') reset(); });
+addEventListener('keyup', e => keys[e.code] = false);
+
+// Terreno: retângulos sólidos [x, y(topo), largura, altura]
+const G = 500;
+const solids = [
+  [-400, G, 1400, 400],
+  [1000, G-40, 300, 440],
+  [1300, G-90, 250, 490],
+  [1640, G, 400, 400],          // depois de um buraco
+  [2150, G-60, 200, 460],
+  [2450, G-140, 180, 540],
+  [2730, G-60, 600, 460],
+  [3020, G-130, 40, 70],        // obstáculo
+  [3400, G-20, 900, 420],
+];
+const GOAL_X = 4100;
+function solidTop(x, y){ // devolve topo do bloco que contém (x,y), ou null
+  for (const s of solids) if (x>=s[0] && x<=s[0]+s[2] && y>=s[1] && y<=s[1]+s[3]) return s;
+  return null;
+}
+
+const R = 22, ARM_MIN = 34, ARM_MAX = 78, GRAV = 1500;
+let body, arms, time, won, dead;
+function reset(){
+  body = {x:100, y:G-80, vx:0, vy:0};
+  arms = [
+    {ang: Math.PI*0.6, len: ARM_MIN, plant:null, color:'#4cc9f0', l:'KeyA', r:'KeyD', ext:'KeyW'},
+    {ang: Math.PI*0.4, len: ARM_MIN, plant:null, color:'#f72585', l:'ArrowLeft', r:'ArrowRight', ext:'ArrowUp'},
+  ];
+  time = 0; won = false; dead = false; msg('');
+}
+function msg(t){ document.getElementById('msg').textContent = t; }
+reset();
+
+function step(dt){
+  if (won) return;
+  time += dt;
+  const px = body.x, py = body.y;
+  body.vy += GRAV*dt;
+  body.vx *= Math.pow(0.6, dt);
+  body.x += body.vx*dt; body.y += body.vy*dt;
+
+  let constrained = false;
+  for (const a of arms){
+    // controles: girar e esticar
+    const rot = 4.2*dt;
+    if (keys[a.l]) a.ang -= rot;
+    if (keys[a.r]) a.ang += rot;
+    const target = keys[a.ext] ? ARM_MAX : ARM_MIN;
+    a.len += Math.sign(target - a.len) * Math.min(Math.abs(target - a.len), 420*dt);
+
+    const dx = Math.cos(a.ang), dy = Math.sin(a.ang);
+    let hx = body.x + dx*a.len, hy = body.y + dy*a.len;
+
+    if (a.plant){
+      // mão presa no chão: o corpo se move para manter o braço no ângulo/comprimento
+      const bx = a.plant.x - dx*a.len, by = a.plant.y - dy*a.len;
+      // solta se a mão sair de cima da superfície (braço apontando para cima demais)
+      if (dy < 0.05 || by > body.y + 25) { a.plant = null; }
+      else { body.x = bx; body.y = Math.min(by, body.y); constrained = true; }
+    }
+    if (!a.plant){
+      const s = solidTop(hx, hy);
+      if (s && dy > 0.05){
+        a.plant = {x: hx, y: s[1]};
+        body.y = s[1] - dy*a.len; body.x = s[1] === hy ? body.x : body.x;
+        constrained = true;
+      }
+    }
+  }
+
+  // corpo colide com o terreno
+  for (const s of solids){
+    const cx = Math.max(s[0], Math.min(body.x, s[0]+s[2]));
+    const cy = Math.max(s[1], Math.min(body.y, s[1]+s[3]));
+    const ddx = body.x - cx, ddy = body.y - cy, d = Math.hypot(ddx, ddy);
+    if (d < R && d > 0){
+      body.x += ddx/d*(R-d); body.y += ddy/d*(R-d);
+      if (ddy < 0) { body.vx *= 0.85; }
+      constrained = true;
+    }
+  }
+
+  if (constrained){
+    // velocidade = deslocamento real (assim o empurrão dos braços vira impulso)
+    body.vx = (body.x - px)/dt; body.vy = (body.y - py)/dt;
+    const sp = Math.hypot(body.vx, body.vy), MAX = 900;
+    if (sp > MAX){ body.vx *= MAX/sp; body.vy *= MAX/sp; }
+  }
+
+  if (body.y > G + 600 && !dead){ dead = true; msg('Caiu! Aperte R'); }
+  if (body.x > GOAL_X && !won){ won = true; msg(`Chegou! ${time.toFixed(1)}s — R para jogar de novo`); }
+}
+
+let camX = 0, camY = 0;
+function draw(){
+  const W = cv.width, H = cv.height;
+  camX += (body.x - W*0.4 - camX)*0.1;
+  camY += (body.y - H*0.55 - camY)*0.1;
+  const sky = ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,'#2b2f55'); sky.addColorStop(1,'#5a4b7a');
+  ctx.fillStyle = sky; ctx.fillRect(0,0,W,H);
+  ctx.save(); ctx.translate(-Math.round(camX), -Math.round(camY));
+
+  for (const s of solids){
+    ctx.fillStyle = '#3d2f2a'; ctx.fillRect(s[0], s[1], s[2], s[3]);
+    ctx.fillStyle = '#6bbf59'; ctx.fillRect(s[0], s[1], s[2], 8);
+  }
+  // bandeira
+  ctx.fillStyle = '#ddd'; ctx.fillRect(GOAL_X, G-20-120, 5, 120);
+  ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.moveTo(GOAL_X+5, G-140); ctx.lineTo(GOAL_X+55, G-125); ctx.lineTo(GOAL_X+5, G-110); ctx.fill();
+
+  // braços
+  for (const a of arms){
+    const hx = a.plant ? a.plant.x : body.x + Math.cos(a.ang)*a.len;
+    const hy = a.plant ? a.plant.y : body.y + Math.sin(a.ang)*a.len;
+    ctx.strokeStyle = a.color; ctx.lineWidth = 9; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(body.x, body.y); ctx.lineTo(hx, hy); ctx.stroke();
+    ctx.fillStyle = a.plant ? '#fff' : a.color;
+    ctx.beginPath(); ctx.arc(hx, hy, 8, 0, Math.PI*2); ctx.fill();
+  }
+  // corpo
+  ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(body.x, body.y, R, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#222';
+  const look = body.vx > 5 ? 4 : body.vx < -5 ? -4 : 0;
+  ctx.beginPath(); ctx.arc(body.x-7+look, body.y-5, 3, 0, 7); ctx.arc(body.x+7+look, body.y-5, 3, 0, 7); ctx.fill();
+  ctx.restore();
+
+  document.getElementById('t').textContent = time.toFixed(1);
+  document.getElementById('d').textContent = Math.max(0, Math.round((body.x-100)/40));
+}
+
+let last = performance.now();
+function loop(now){
+  let dt = Math.min(0.05, (now-last)/1000); last = now;
+  const sub = 4; for (let i=0;i<sub;i++) step(dt/sub);
+  draw(); requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
