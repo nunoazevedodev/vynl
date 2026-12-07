@@ -12,6 +12,13 @@
   #msg{position:fixed;inset:0;display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;text-align:center;font-size:36px;font-weight:700;pointer-events:none;text-shadow:0 3px 8px #000}
   #rb{position:fixed;top:10px;right:12px;font-size:22px;padding:6px 14px;border-radius:10px;border:0;background:#0008;color:#fff}
   b{color:#ffd166}
+  #menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:16px;z-index:5;backdrop-filter:blur(3px)}
+  #menu h1{margin:0;font-size:clamp(28px,6vw,48px);text-shadow:0 3px 8px #0008}
+  #menu p{margin:0 0 6px;font-size:16px;max-width:520px}
+  #menu button{font:inherit;font-weight:700;font-size:18px;border:0;border-radius:12px;padding:10px 18px;min-height:44px;cursor:pointer;color:#1b1d2b;background:#ffd166}
+  #diffs{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+  #diffs button{background:#fff;display:flex;flex-direction:column;min-width:120px}
+  #diffs small{font-weight:400;font-size:12px;opacity:.7}
 </style>
 </head>
 <body>
@@ -20,11 +27,16 @@
   <b style="color:#4cc9f0">Joystick esquerdo</b> = braço esquerdo · <b style="color:#f72585">direito</b> = braço direito · arraste no alto da tela para olhar<br>
   Andar: empurre o joystick para frente e volte ao centro (remada).<br>
   Pular: puxe para trás. Puxão fraco = pulinho, puxão forte e rápido = pulo alto. Os dois braços juntos pulam mais.<br>
-  Uma entidade está te perseguindo pelo labirinto. Se ela te tocar, você morre!<br>
+  Fuja da entidade por 1 minuto. Se ela te tocar, você morre!<br>
   Teclado: WASD / setas · Espaço estica · Q/E giram a visão · R reinicia<br>
-  </span>Distância do início: <span id="d">0</span>m · Entidade a <span id="e">0</span>m
+  </span>Sobreviva: <span id="d">60</span>s · Entidade a <span id="e">0</span>m
 </div>
 <div id="msg"></div>
+<div id="menu">
+  <h1 id="mt"></h1><p id="ms"></p>
+  <button id="again">Jogar de novo</button>
+  <div id="diffs"></div>
+</div>
 <button id="rb">↻</button>
 <script>
 // mostra qualquer erro na tela (ajuda a descobrir problemas no celular)
@@ -53109,48 +53121,20 @@ function resize(){
 }
 addEventListener('resize', resize); resize();
 
-// ---------- Labirinto grande e fechado (sem saída) ----------
-// N×N células geradas uma vez com "recursive backtracker" (semente fixa): todo canto é alcançável,
-// e o contorno inteiro é parede, então não existe saída.
-const C = 4, WALL_H = 6, T = 0.3, N = 30, RAD = 3;   // paredes altas: não dá para pular por cima
-let seed = 20261207;
-const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-const H = Array.from({length:N}, () => Array(N+1).fill(true));  // H[i][j]: parede em z=j*C, x de i*C a (i+1)*C
-const Vw = Array.from({length:N+1}, () => Array(N).fill(true)); // Vw[i][j]: parede em x=i*C, z de j*C a (j+1)*C
-{
-  const seen = Array.from({length:N}, () => Array(N).fill(false)), stack = [[0,0]]; seen[0][0] = true;
-  while (stack.length){
-    const [i,j] = stack[stack.length-1];
-    const opts = [[i,j-1],[i,j+1],[i-1,j],[i+1,j]].filter(([a,b]) => a>=0 && b>=0 && a<N && b<N && !seen[a][b]);
-    if (!opts.length){ stack.pop(); continue; }
-    const [a,b] = opts[Math.floor(rnd()*opts.length)];
-    if (b < j) H[i][j] = false; else if (b > j) H[i][b] = false; else if (a < i) Vw[i][j] = false; else Vw[a][j] = false;
-    seen[a][b] = true; stack.push([a,b]);
-  }
-}
+// ---------- Campo verde plano ----------
 const floorBox = {x1:-1e9, x2:1e9, z1:-1e9, z2:1e9, top:0, bot:-10};
-const allWalls = [];
-for (let i = 0; i < N; i++) for (let j = 0; j <= N; j++) if (H[i][j]) allWalls.push({x1:i*C - T/2, x2:(i+1)*C + T/2, z1:j*C - T/2, z2:j*C + T/2, top:WALL_H, bot:0});
-for (let i = 0; i <= N; i++) for (let j = 0; j < N; j++) if (Vw[i][j]) allWalls.push({x1:i*C - T/2, x2:i*C + T/2, z1:j*C - T/2, z2:(j+1)*C + T/2, top:WALL_H, bot:0});
-const wallMat = new THREE.MeshStandardMaterial({color:0xf7d83a, roughness:0.8, emissive:0x4a3c00});
-const wallMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), wallMat, allWalls.length);
+const boxes = [floorBox];
+const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshStandardMaterial({color:0x7cc552, roughness:1}));
+floorMesh.rotation.x = -Math.PI/2; floorMesh.receiveShadow = true; scene.add(floorMesh);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+// grama: tufos espalhados para dar noção de movimento
 {
+  const tuft = new THREE.InstancedMesh(new THREE.ConeGeometry(0.08, 0.35, 4), new THREE.MeshStandardMaterial({color:0x4f9a32}), 2500);
   const m = new THREE.Matrix4();
-  allWalls.forEach((w, k) => { m.makeScale(w.x2-w.x1, WALL_H, w.z2-w.z1).setPosition((w.x1+w.x2)/2, WALL_H/2, (w.z1+w.z2)/2); wallMesh.setMatrixAt(k, m); });
+  for (let k = 0; k < 2500; k++){ m.makeTranslation((Math.random()-0.5)*240, 0.17, (Math.random()-0.5)*240); tuft.setMatrixAt(k, m); }
+  scene.add(tuft);
 }
-wallMesh.castShadow = wallMesh.receiveShadow = true; scene.add(wallMesh);
-scene.add(new THREE.AmbientLight(0xffffff, 0.8));
-const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(N*C + 200, N*C + 200), new THREE.MeshStandardMaterial({color:0x9bc46a, roughness:1}));
-floorMesh.rotation.x = -Math.PI/2; floorMesh.position.set(N*C/2, 0, N*C/2); floorMesh.receiveShadow = true; scene.add(floorMesh);
-// para a física, só as paredes perto do jogador
-let boxes = [floorBox], mazeCell = null;
-function updateMaze(){
-  const ci = Math.floor(body.x / C), cj = Math.floor(body.z / C), key = ci + ',' + cj;
-  if (key === mazeCell) return;
-  mazeCell = key;
-  const x1 = (ci-RAD)*C, x2 = (ci+RAD+1)*C, z1 = (cj-RAD)*C, z2 = (cj+RAD+1)*C;
-  boxes = [floorBox, ...allWalls.filter(w => w.x2 > x1 && w.x1 < x2 && w.z2 > z1 && w.z1 < z2)];
-}
+function updateMaze(){ floorMesh.position.set(body.x, 0, body.z); }
 
 // ---------- Entidade 2D que te persegue ----------
 // Um desenho plano (sprite) que sempre fica virado para a câmera.
@@ -53177,35 +53161,12 @@ function entityTexture(){
 }
 const entity = new THREE.Sprite(new THREE.SpriteMaterial({map: entityTexture(), transparent: true, fog: false}));
 entity.scale.set(1.3, 2.6, 1); scene.add(entity);
-const ENT_SPEED = 2.4;
-let ent, entPath = [], entPathKey = '';
-const cellOf = (x, z) => [THREE.MathUtils.clamp(Math.floor(x/C), 0, N-1), THREE.MathUtils.clamp(Math.floor(z/C), 0, N-1)];
-function mazePath(from, to){   // busca em largura pelos corredores do labirinto
-  const prev = new Map(), key = (i,j) => i*N + j, q = [from]; prev.set(key(...from), null);
-  while (q.length){
-    const [i,j] = q.shift();
-    if (i === to[0] && j === to[1]) break;
-    const nb = [];
-    if (j > 0 && !H[i][j]) nb.push([i, j-1]);
-    if (j < N-1 && !H[i][j+1]) nb.push([i, j+1]);
-    if (i > 0 && !Vw[i][j]) nb.push([i-1, j]);
-    if (i < N-1 && !Vw[i+1][j]) nb.push([i+1, j]);
-    for (const n of nb) if (!prev.has(key(...n))){ prev.set(key(...n), [i,j]); q.push(n); }
-  }
-  const path = []; let cur = to;
-  while (cur && !(cur[0] === from[0] && cur[1] === from[1])){ path.unshift(cur); cur = prev.get(key(...cur)); }
-  return path;
-}
+let entSpeed = 2.4;
+let ent;
 function stepEntity(dt){
-  const pc = cellOf(body.x, body.z), ec = cellOf(ent.x, ent.z), k = pc + '|' + ec;
-  if (k !== entPathKey){ entPathKey = k; entPath = mazePath(ec, pc); }
-  // alvo: centro da próxima célula do caminho; na mesma célula, vai direto em você
-  let tx = body.x, tz = body.z;
-  if (entPath.length){ tx = (entPath[0][0]+0.5)*C; tz = (entPath[0][1]+0.5)*C; }
-  const dx = tx - ent.x, dz = tz - ent.z, d = Math.hypot(dx, dz);
-  if (d > 1e-3){ const m = Math.min(d, ENT_SPEED*dt); ent.x += dx/d*m; ent.z += dz/d*m; }
-  const touch = Math.hypot(body.x - ent.x, body.z - ent.z) < 0.85 && body.y < 2.8;
-  if (touch && !dead){ dead = true; msg('<span>A entidade te pegou!</span><small>Toque ↻ ou aperte R</small>'); document.getElementById('msg').style.background = '#a0000088'; }
+  const dx = body.x - ent.x, dz = body.z - ent.z, d = Math.hypot(dx, dz);
+  if (d > 1e-3){ const m = Math.min(d, entSpeed*dt); ent.x += dx/d*m; ent.z += dz/d*m; }
+  if (Math.hypot(body.x - ent.x, body.z - ent.z) < 0.85 && body.y < 2.8) endGame(false);
 }
 
 // ---------- Personagem ----------
@@ -53228,15 +53189,44 @@ const armMeshes = armColors.map(c => {
 });
 
 const V = THREE.Vector3;
+const GOAL_TIME = 60;
+let playing = false, timeLeft = GOAL_TIME;
 let body, vel, arms, dead, yaw = 0, pitch = -0.35;
 function reset(){
-  body = new V((N/2+0.5)*C, 1.5, (N/2+0.5)*C); vel = new V();
+  body = new V(0, 1.5, 0); vel = new V();
   arms = [0,1].map(i => ({dir: new V(i ? 0.3 : -0.3, -1, 0).normalize(), len: ARM_MIN, plant: null}));
-  dead = false; ent = {x: 0.5*C, z: 0.5*C}; entPathKey = '';   // a entidade nasce num canto yaw = 0; pitch = -0.35; msg('');
+  dead = false; timeLeft = GOAL_TIME;
+  const a0 = Math.random()*Math.PI*2; ent = {x: Math.cos(a0)*25, z: Math.sin(a0)*25};   // nasce a 25 m yaw = 0; pitch = -0.35; msg('');
 }
 function msg(t){ const m = document.getElementById('msg'); m.innerHTML = t; m.style.background = ''; }
 reset();
-document.getElementById('rb').onclick = reset;
+document.getElementById('rb').onclick = () => { reset(); playing = true; };
+// ---------- Telas: dificuldade, vitória e derrota ----------
+const DIFFS = [['Fácil', 1.6], ['Normal', 2.6], ['Difícil', 3.6], ['Pesadelo', 5]];
+let diff = 1;
+const menu = document.getElementById('menu');
+function showMenu(title, sub, color, again){
+  menu.style.display = 'flex'; menu.style.background = color;
+  document.getElementById('mt').textContent = title;
+  document.getElementById('ms').textContent = sub;
+  document.getElementById('again').style.display = again ? '' : 'none';
+  playing = false;
+}
+function start(i){
+  diff = i; entSpeed = DIFFS[i][1];
+  menu.style.display = 'none'; reset(); playing = true;
+}
+document.getElementById('diffs').innerHTML = DIFFS.map(([n, v], i) =>
+  `<button data-i="${i}">${n}<small>entidade a ${v} m/s</small></button>`).join('');
+document.getElementById('diffs').onclick = e => { const b = e.target.closest('button'); if (b) start(+b.dataset.i); };
+document.getElementById('again').onclick = () => start(diff);
+function endGame(won){
+  if (dead) return;
+  dead = true;
+  if (won) showMenu('Você sobreviveu! 🏆', `1 minuto no ${DIFFS[diff][0]}. Tente uma dificuldade maior!`, '#1f7a3acc', true);
+  else showMenu('A entidade te pegou!', `Faltavam ${Math.ceil(timeLeft)}s no ${DIFFS[diff][0]}.`, '#8a0010cc', true);
+}
+showMenu('Braços', 'Fuja da entidade por 1 minuto usando só os seus braços. Escolha a dificuldade:', '#1b3a5ccc', false);
 setTimeout(() => document.getElementById('help').style.display = 'none', 7000);
 
 // ---------- Controles ----------
@@ -53307,7 +53297,9 @@ function boxAt(p){
   return null;
 }
 function step(dt){
-  if (dead) return;
+  if (dead || !playing) return;
+  timeLeft -= dt;
+  if (timeLeft <= 0){ timeLeft = 0; endGame(true); return; }
   stepEntity(dt);
   if (keys.KeyQ) yaw += 2*dt;
   if (keys.KeyE) yaw -= 2*dt;
@@ -53383,10 +53375,6 @@ function step(dt){
     if (pushExt > 0) vel.y = Math.min(vel.y, 2 + 11*pushExt);
     if (vel.length() > 16) vel.setLength(16);
   }
-  // barreira invisível no alto: ninguém sai por cima das paredes
-  const CEIL = WALL_H - R - 0.5;
-  if (body.y > CEIL){ body.y = CEIL; if (vel.y > 0) vel.y = 0; }
-  if (body.y < -15 && !dead){ dead = true; msg('Caiu!<br><small>Toque ↻ ou aperte R</small>'); }
 }
 
 // ---------- Desenho ----------
@@ -53424,7 +53412,7 @@ function draw(){
     uctx.globalAlpha = 1;
   }
   document.getElementById('e').textContent = Math.round(Math.hypot(body.x - ent.x, body.z - ent.z));
-  document.getElementById('d').textContent = Math.max(0, Math.round(Math.hypot(body.x - (N/2+0.5)*C, body.z - (N/2+0.5)*C)));
+  document.getElementById('d').textContent = Math.max(0, Math.ceil(timeLeft));
 }
 
 let last = performance.now();
@@ -53435,7 +53423,7 @@ function loop(now){
   draw(); requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__game = {get body(){return body}, joys, get arms(){return arms}, get ent(){return ent}, get dead(){return dead}};
+window.__game = {get body(){return body}, joys, get arms(){return arms}, get ent(){return ent}, get dead(){return dead}, set timeLeft(v){timeLeft=v}};
 })();
 </script>
 </body>
