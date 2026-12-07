@@ -8,7 +8,7 @@
   html,body{margin:0;height:100%;background:#1b1d2b;overflow:hidden;font-family:system-ui,sans-serif;color:#eee;touch-action:none;user-select:none;-webkit-user-select:none}
   canvas{display:block;touch-action:none}
   #ui{position:fixed;inset:0}
-  #hud{position:fixed;top:10px;left:12px;font-size:12px;line-height:1.5;background:#0008;padding:8px 12px;border-radius:8px;pointer-events:none}
+  #hud{position:fixed;top:8px;left:8px;max-width:min(560px,70vw);font-size:11px;transition:opacity .4s;line-height:1.5;background:#0008;padding:8px 12px;border-radius:8px;pointer-events:none}
   #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;font-size:36px;font-weight:700;pointer-events:none;text-shadow:0 3px 8px #000}
   #rb{position:fixed;top:10px;right:12px;font-size:22px;padding:6px 14px;border-radius:10px;border:0;background:#0008;color:#fff}
   b{color:#ffd166}
@@ -16,11 +16,11 @@
 </head>
 <body>
 <canvas id="ui"></canvas>
-<div id="hud">
+<div id="hud"><span id="help">
   <b style="color:#4cc9f0">Joystick esquerdo</b> = braço esquerdo · <b style="color:#f72585">direito</b> = braço direito<br>
-  Andar: empurre o joystick para frente e puxe para trás (remada).<br>Pular: puxe o joystick até a borda de trás, o braço estica e te lança para frente!<br>
+  Andar: empurre o joystick para frente e puxe para trás (remada).<br>Pular: puxe os DOIS joysticks até a borda de trás ao mesmo tempo. Um braço só dá um pulinho, e depois de pular é preciso esperar um pouco.<br>
   Teclado: WASD / setas apontam · Espaço estica · R reinicia<br>
-  Tempo: <span id="t">0.0</span>s · Distância: <span id="d">0</span>m
+  </span>Tempo: <span id="t">0.0</span>s · Distância: <span id="d">0</span>m
 </div>
 <div id="msg"></div>
 <button id="rb">↻</button>
@@ -53092,7 +53092,7 @@ renderer.domElement.style.position = 'fixed';
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x3a3566);
 scene.fog = new THREE.Fog(0x3a3566, 25, 70);
-const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
+const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 200);
 scene.add(new THREE.HemisphereLight(0xc8d0ff, 0x553344, 0.9));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
@@ -53138,6 +53138,7 @@ flag.position.set(0.75, 1.4+3.5, GOAL_Z); scene.add(flag);
 const R = 0.5, ARM_MIN = 0.8, ARM_MAX = 1.8, GRAV = 30, MAX_TILT = 1.25;
 const bodyMesh = new THREE.Mesh(new THREE.SphereGeometry(R, 32, 16), new THREE.MeshStandardMaterial({color:0xffd166}));
 bodyMesh.castShadow = true; scene.add(bodyMesh);
+bodyMesh.visible = false; // primeira pessoa: você é o corpo
 const eyeMat = new THREE.MeshStandardMaterial({color:0x222222});
 for (const s of [-1,1]){
   const e = new THREE.Mesh(new THREE.SphereGeometry(0.07), eyeMat);
@@ -53146,22 +53147,23 @@ for (const s of [-1,1]){
 const armColors = [0x4cc9f0, 0xf72585];
 const armMeshes = armColors.map(c => {
   const mat = new THREE.MeshStandardMaterial({color:c});
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.1,1), mat);
-  const hand = new THREE.Mesh(new THREE.SphereGeometry(0.18), mat.clone());
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,1), mat);
+  const hand = new THREE.Mesh(new THREE.SphereGeometry(0.13), mat.clone());
   arm.castShadow = hand.castShadow = true; scene.add(arm, hand);
   return {arm, hand};
 });
 
 const V = THREE.Vector3;
-let body, vel, arms, time, won, dead;
+let body, vel, arms, time, won, dead, jumpCd, grounded, lastPush = -9;
 function reset(){
   body = new V(0, 1.5, 0); vel = new V();
   arms = [0,1].map(i => ({dir: new V(i ? 0.3 : -0.3, -1, 0).normalize(), len: ARM_MIN, plant: null}));
-  time = 0; won = false; dead = false; msg('');
+  time = 0; won = false; dead = false; jumpCd = 0; grounded = false; msg('');
 }
 function msg(t){ document.getElementById('msg').innerHTML = t; }
 reset();
 document.getElementById('rb').onclick = reset;
+setTimeout(() => document.getElementById('help').style.display = 'none', 7000);
 
 // ---------- Controles ----------
 const keys = {};
@@ -53183,7 +53185,7 @@ ui.addEventListener('pointermove', e => {
     j.dx = dx; j.dy = dy;
   }
 });
-const joyUp = e => { for (const j of joys) if (j.id === e.pointerId){ j.id = null; j.dx = j.dy = 0; } };
+const joyUp = e => { for (const j of joys) if (j.id === e.pointerId){ j.id = null; j.dx = j.dy = 0; arms[j.side].plant = null; arms[j.side].idle = 1; } };
 ui.addEventListener('pointerup', joyUp); ui.addEventListener('pointercancel', joyUp);
 
 function input(i){
@@ -53204,27 +53206,36 @@ function boxAt(p){
 function step(dt){
   if (won) return;
   time += dt;
+  jumpCd = Math.max(0, jumpCd - dt);
   const prev = body.clone();
   vel.y -= GRAV*dt;
   vel.x *= Math.pow(0.6, dt); vel.z *= Math.pow(0.6, dt);
   body.addScaledVector(vel, dt);
 
   let constrained = false;
-  const wants = [];
+  const wants = []; let pushing = 0;
   arms.forEach((a, i) => {
     const inp = input(i), m = Math.min(1, Math.hypot(inp.x, inp.y));
-    const active = m > 0.25 || inp.ext;   // braço solto fica relaxado e não segura o corpo
+    // braço solto fica relaxado e não segura o corpo (com tolerância ao passar pelo centro do joystick)
+    a.idle = (m > 0.25 || inp.ext || joys[i].id !== null) ? 0 : (a.idle||0) + dt;
+    const active = a.idle < 0.25;
     // joystick → direção do braço: centro = para baixo, borda = inclinado MAX_TILT
-    const tilt = m*MAX_TILT, h = m > 0.01 ? Math.sin(tilt)/m : 0;
+    // ao esticar, o braço aponta mais para baixo para empurrar o corpo para cima
+    const tilt = inp.ext ? Math.min(m*MAX_TILT, 0.55) : m*MAX_TILT, h = m > 0.01 ? Math.sin(tilt)/m : 0;
     const target = new V(inp.x*h, -Math.cos(tilt), inp.y*h).normalize();
+    const oldZ = a.dir.z;
     a.dir.lerp(target, Math.min(1, 7*dt)).normalize();
-    const tl = inp.ext ? ARM_MAX : ARM_MIN;
+    // mão indo para frente = levantando o braço para a próxima remada: solta do chão
+    if (a.plant && a.dir.z < oldZ - 0.002 && !inp.ext){ a.plant = null; a.armed = false; }
+    // no ar ou em recarga, o braço não estica: nada de ficar só pulando
+    const tl = (inp.ext && jumpCd <= 0) ? ARM_MAX : ARM_MIN;
+    if (a.plant && a.len < tl - 0.05) pushing++;
     a.len += Math.sign(tl-a.len) * Math.min(Math.abs(tl-a.len), 9.5*dt);
 
     if (!active){ a.plant = null; a.armed = false; return; }
     if (a.plant){
       const want = a.plant.clone().addScaledVector(a.dir, -a.len);
-      if (a.dir.y > -0.05 || want.y < body.y - 0.6) a.plant = null;
+      if (a.dir.y > -0.05 || want.y < body.y - 0.6 || (tl === ARM_MAX && a.len >= ARM_MAX - 0.01)) a.plant = null;
       else wants.push(want);
     }
     if (!a.plant){
@@ -53250,23 +53261,35 @@ function step(dt){
 
   if (constrained){
     vel.copy(body).sub(prev).divideScalar(dt);
-    if (vel.length() > 20) vel.setLength(20);
+    // pulo forte só com os DOIS braços empurrando juntos; um braço = pulinho
+    const maxUp = pushing >= 2 ? 10 : 4.5;
+    if (vel.y > maxUp) vel.y = maxUp;
+    const hz = Math.hypot(vel.x, vel.z); if (hz > 7){ vel.x *= 7/hz; vel.z *= 7/hz; }
+  }
+  const onGround = arms.some(a => a.plant) || constrained;
+  if (pushing) lastPush = time;
+  // pulou: não estica de novo no ar, e só volta a poder pular 1s depois de aterrissar
+  if (grounded && !onGround && vel.y > 2 && time - lastPush < 0.15) jumpCd = 99;
+  if (!grounded && onGround && jumpCd > 1) jumpCd = 1.0;
+  grounded = onGround;
+  if (false){
   }
   if (body.y < -15 && !dead){ dead = true; msg('Caiu!<br><small>Toque ↻ ou aperte R</small>'); }
   if (body.z < GOAL_Z && !won){ won = true; msg(`Chegou! ${time.toFixed(1)}s<br><small>↻ para jogar de novo</small>`); }
 }
 
 // ---------- Desenho ----------
-const camPos = new V(0, 5, 8), up = new V(0,1,0);
+const camPos = new V(0, 1.75, 0), up = new V(0,1,0);
 function draw(){
-  camPos.lerp(new V(body.x*0.5, body.y+4, body.z+7.5), 0.08);
-  camera.position.copy(camPos); camera.lookAt(body.x, body.y+0.3, body.z-3);
+  // primeira pessoa: câmera nos "olhos", olhando para frente e um pouco para baixo para ver as mãos
+  camPos.lerp(new V(body.x, body.y+0.45, body.z+0.25), 0.5);
+  camera.position.copy(camPos); camera.lookAt(camPos.x, camPos.y-1.2, camPos.z-4);
   sun.position.set(body.x+6, body.y+15, body.z+4); sun.target.position.copy(body);
 
   bodyMesh.position.copy(body);
   arms.forEach((a, i) => {
     const {arm, hand} = armMeshes[i];
-    const sh = body.clone().add(new V(i ? 0.38 : -0.38, 0, 0));
+    const sh = body.clone().add(new V(i ? 0.45 : -0.45, -0.15, -0.1));
     const hp = a.plant ? a.plant.clone() : body.clone().addScaledVector(a.dir, a.len);
     const seg = hp.clone().sub(sh), L = Math.max(0.01, seg.length());
     arm.position.copy(sh).addScaledVector(seg, 0.5);
