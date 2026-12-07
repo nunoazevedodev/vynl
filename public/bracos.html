@@ -53170,6 +53170,7 @@ function stepEntity(dt){
 }
 
 // ---------- Personagem ----------
+const STRIDE = 3;
 const R = 0.5, HR = 0.16, ARM_MIN = 0.8, ARM_MAX = 1.8, GRAV = 30, MAX_TILT = 1.25;
 const bodyMesh = new THREE.Mesh(new THREE.SphereGeometry(R, 32, 16), new THREE.MeshStandardMaterial({color:0xffd166}));
 bodyMesh.castShadow = true; scene.add(bodyMesh);
@@ -53306,7 +53307,7 @@ function step(dt){
   const right = new V(Math.cos(yaw), 0, -Math.sin(yaw)), back = new V(Math.sin(yaw), 0, Math.cos(yaw));
   const prev = body.clone();
   vel.y -= GRAV*dt;
-  vel.x *= Math.pow(0.6, dt); vel.z *= Math.pow(0.6, dt);
+  vel.x *= Math.pow(0.85, dt); vel.z *= Math.pow(0.85, dt);   // mantém mais embalo
   body.addScaledVector(vel, dt);
 
   let constrained = false;
@@ -53357,7 +53358,10 @@ function step(dt){
   });
   if (wants.length){
     const avg = new V(); wants.forEach(w => avg.add(w)); avg.divideScalar(wants.length);
-    body.x = avg.x; body.z = avg.z; body.y = Math.max(avg.y, body.y); constrained = true;
+    // STRIDE: cada remada empurra o corpo mais longe que o movimento do braço (jogador mais rápido)
+    const ex = (avg.x - prev.x)*(STRIDE-1), ez = (avg.z - prev.z)*(STRIDE-1);
+    for (const a of arms) if (a.plant){ a.plant.x += ex; a.plant.z += ez; }   // a mão "desliza" junto
+    body.x = avg.x + ex; body.z = avg.z + ez; body.y = Math.max(avg.y, body.y); constrained = true;
   }
 
   for (const b of boxes){
