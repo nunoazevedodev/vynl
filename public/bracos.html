@@ -53136,7 +53136,7 @@ const flag = new THREE.Mesh(new THREE.BoxGeometry(1.4,0.8,0.05), new THREE.MeshS
 flag.position.set(0.75, 1.4+3.5, GOAL_Z); scene.add(flag);
 
 // ---------- Personagem ----------
-const R = 0.5, ARM_MIN = 0.8, ARM_MAX = 1.8, GRAV = 30, MAX_TILT = 1.25;
+const R = 0.5, HR = 0.16, ARM_MIN = 0.8, ARM_MAX = 1.8, GRAV = 30, MAX_TILT = 1.25;
 const bodyMesh = new THREE.Mesh(new THREE.SphereGeometry(R, 32, 16), new THREE.MeshStandardMaterial({color:0xffd166}));
 bodyMesh.castShadow = true; scene.add(bodyMesh);
 bodyMesh.visible = false; // primeira pessoa: você é o corpo
@@ -53149,7 +53149,7 @@ const armColors = [0x4cc9f0, 0xf72585];
 const armMeshes = armColors.map(c => {
   const mat = new THREE.MeshStandardMaterial({color:c});
   const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.09,1), mat);
-  const hand = new THREE.Mesh(new THREE.SphereGeometry(0.16), mat.clone());
+  const hand = new THREE.Mesh(new THREE.SphereGeometry(HR, 24, 12), mat.clone());
   arm.castShadow = hand.castShadow = true; scene.add(arm, hand);
   return {arm, hand};
 });
@@ -53216,6 +53216,19 @@ function input(i){
 }
 
 // ---------- Física ----------
+// hitbox da mão: uma esfera do mesmo tamanho da parte redonda que você vê
+function handHit(p){
+  let best = null;
+  for (const b of boxes){
+    const c = new V(THREE.MathUtils.clamp(p.x, b.x1, b.x2), THREE.MathUtils.clamp(p.y, b.bot, b.top), THREE.MathUtils.clamp(p.z, b.z1, b.z2));
+    const d = p.clone().sub(c), L = d.length();
+    if (L >= HR) continue;
+    const n = L > 1e-6 ? d.divideScalar(L) : new V(0, 1, 0);   // centro dentro do bloco: empurra para cima
+    const pen = L > 1e-6 ? HR - L : HR + (b.top - p.y);
+    if (!best || pen > best.pen) best = {b, n, pen};
+  }
+  return best;
+}
 function boxAt(p){
   for (const b of boxes) if (p.x>=b.x1 && p.x<=b.x2 && p.z>=b.z1 && p.z<=b.z2 && p.y<=b.top && p.y>=b.bot) return b;
   return null;
@@ -53232,7 +53245,7 @@ function step(dt){
   body.addScaledVector(vel, dt);
 
   let constrained = false;
-  const wants = [];
+  const wants = []; let pushExt = 0;
   arms.forEach((a, i) => {
     const inp = input(i), m = Math.min(1, Math.hypot(inp.x, inp.y));
     // braço solto fica relaxado e não segura o corpo (com tolerância ao passar pelo centro do joystick)
@@ -53245,27 +53258,34 @@ function step(dt){
     const oldF = -a.dir.dot(back);
     a.dir.lerp(target, Math.min(1, 7*dt)).normalize();
     // mão indo para frente = levantando o braço para a próxima remada: solta do chão
-    if (a.plant && -a.dir.dot(back) > oldF + 0.002 && inp.ext === 0){ a.plant = null; a.armed = false; }
+    const swingFwd = -a.dir.dot(back) > oldF + 0.0005 && inp.ext === 0;
+    if (a.plant && swingFwd){ a.plant = null; a.armed = false; }
     // comprimento segue o joystick: puxão fraco = pulinho, puxão forte e rápido = pulo alto
     const tl = ARM_MIN + inp.ext*(ARM_MAX-ARM_MIN);
-    const wasExt = a.len < tl - 0.02;
-    a.len += Math.sign(tl-a.len) * Math.min(Math.abs(tl-a.len), 16*inp.ext*dt + 4*dt);
+    const wasExt = a.len < tl - 0.02 && !(a.plant && inp.ext === 0);
+    // mão apoiada sem puxar para trás: o braço mantém o tamanho (não empurra o corpo sozinho)
+    if (!(a.plant && inp.ext === 0)) a.len += Math.sign(tl-a.len) * Math.min(Math.abs(tl-a.len), 16*inp.ext*dt + 4*dt);
 
     if (!active){ a.plant = null; a.armed = false; return; }
     if (a.plant){
       const want = a.plant.clone().addScaledVector(a.dir, -a.len);
       // terminou de esticar: a mão solta e o corpo segue no embalo
       if (a.dir.y > -0.05 || want.y < body.y - 0.6 || (a.pushed && !wasExt)) { a.plant = null; a.pushed = false; }
-      else { wants.push(want); if (wasExt) a.pushed = true; }
+      else { wants.push(want); if (wasExt){ a.pushed = true; pushExt = Math.max(pushExt, inp.ext); } }
     }
     if (!a.plant){
       // a mão só se apoia ao entrar no chão vindo de cima (como uma remada) ou esticando
-      const hand = body.clone().addScaledVector(a.dir, a.len), b = boxAt(hand);
-      if (!b) a.armed = true;
-      else if ((a.armed || wasExt) && a.dir.y < -0.05){
-        // encaixa a mão no chão encolhendo o braço (sem dar tranco no corpo)
-        a.len = Math.max(0.2, (body.y - b.top) / -a.dir.y);
-        a.plant = body.clone().addScaledVector(a.dir, a.len); a.plant.y = b.top;
+      const hand = body.clone().addScaledVector(a.dir, a.len), hit = handHit(hand);
+      if (!hit || hit.pen < HR*0.6) a.armed = true;   // mão só raspando no chão conta como levantada
+      else if (hit.n.y < 0.7){
+        // a mão bateu na lateral de um bloco: ela não atravessa, empurra o corpo para trás
+        body.addScaledVector(hit.n, hit.pen); constrained = true;
+      }
+      else if ((a.armed || wasExt) && !swingFwd && a.dir.y < -0.05){
+        // a bola da mão encosta no chão (centro fica HR acima da superfície), sem dar tranco no corpo
+        const top = hit.b.top + HR;
+        a.len = Math.max(0.2, (body.y - top) / -a.dir.y);
+        a.plant = body.clone().addScaledVector(a.dir, a.len); a.plant.y = top;
         a.pushed = false; a.armed = false; wants.push(body.clone());
       }
     }
@@ -53286,6 +53306,8 @@ function step(dt){
 
   if (constrained){
     vel.copy(body).sub(prev).divideScalar(dt);
+    // força do pulo proporcional ao quanto o joystick foi puxado
+    if (pushExt > 0) vel.y = Math.min(vel.y, 2 + 11*pushExt);
     if (vel.length() > 16) vel.setLength(16);
   }
   if (body.y < -15 && !dead){ dead = true; msg('Caiu!<br><small>Toque ↻ ou aperte R</small>'); }
