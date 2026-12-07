@@ -53256,7 +53256,7 @@ function step(dt){
     const tilt = inp.y > 0 ? Math.min(m*MAX_TILT, 0.5) : m*MAX_TILT, h = m > 0.01 ? Math.sin(tilt)/m : 0;
     const target = right.clone().multiplyScalar(inp.x*h).addScaledVector(back, inp.y*h).setY(-Math.cos(tilt)).normalize();
     const oldF = -a.dir.dot(back);
-    a.dir.lerp(target, Math.min(1, 7*dt)).normalize();
+    a.dir.copy(target);   // o braço segue o joystick na hora, sem suavização
     // mão indo para frente = levantando o braço para a próxima remada: solta do chão
     const swingFwd = -a.dir.dot(back) > oldF + 0.0005 && inp.ext === 0;
     if (a.plant && swingFwd){ a.plant = null; a.armed = false; }
