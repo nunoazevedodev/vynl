@@ -2,10 +2,14 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Braços — ande e pule com os braços</title>
 <style>
   html,body{margin:0;height:100%;background:#1b1d2b;overflow:hidden;font-family:system-ui,sans-serif;color:#eee}
-  canvas{display:block}
+  canvas{display:block;touch-action:none}
+  body{touch-action:none;user-select:none;-webkit-user-select:none}
+  #hud{font-size:12px!important}
+  #rb{position:fixed;top:10px;right:12px;font-size:22px;padding:6px 14px;border-radius:10px;border:0;background:#0008;color:#fff}
   #hud{position:fixed;top:10px;left:12px;font-size:14px;line-height:1.5;background:#0008;padding:8px 12px;border-radius:8px}
   #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:700;pointer-events:none;text-shadow:0 3px 8px #000}
   b{color:#ffd166}
@@ -14,12 +18,12 @@
 <body>
 <canvas id="c"></canvas>
 <div id="hud">
-  <b style="color:#4cc9f0">Braço esquerdo</b>: A / D girar · W esticar<br>
-  <b style="color:#f72585">Braço direito</b>: ← / → girar · ↑ esticar<br>
-  Apoie as mãos no chão e gire para andar. Estique rápido para pular! · R reinicia<br>
+  <b style="color:#4cc9f0">Joystick esquerdo</b> = braço esquerdo · <b style="color:#f72585">direito</b> = braço direito<br>
+  Aponte o braço com o joystick. Empurre até a borda para esticar e pular!<br>
   Tempo: <span id="t">0.0</span>s · Distância: <span id="d">0</span>m
 </div>
 <div id="msg"></div>
+<button id="rb">↻</button>
 <script>
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 function resize(){ cv.width = innerWidth; cv.height = innerHeight; }
@@ -33,6 +37,7 @@ addEventListener('keyup', e => keys[e.code] = false);
 const G = 500;
 const solids = [
   [-400, G, 1400, 400],
+  [-460, G-600, 60, 1000],      // parede inicial
   [1000, G-40, 300, 440],
   [1300, G-90, 250, 490],
   [1640, G, 400, 400],          // depois de um buraco
@@ -60,6 +65,27 @@ function reset(){
 }
 function msg(t){ document.getElementById('msg').textContent = t; }
 reset();
+document.getElementById('rb').onclick = reset;
+
+// Joysticks virtuais (toque ou mouse)
+const JR = 60;
+const joys = [{side:0,id:null,cx:0,cy:0,dx:0,dy:0},{side:1,id:null,cx:0,cy:0,dx:0,dy:0}];
+function joyHome(j){ return {x: j.side ? cv.width-110 : 110, y: cv.height-120}; }
+cv.addEventListener('pointerdown', e => {
+  const j = joys[e.clientX < cv.width/2 ? 0 : 1];
+  if (j.id !== null) return;
+  j.id = e.pointerId; j.cx = e.clientX; j.cy = e.clientY; j.dx = j.dy = 0;
+  cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener('pointermove', e => {
+  for (const j of joys) if (j.id === e.pointerId){
+    let dx = (e.clientX-j.cx)/JR, dy = (e.clientY-j.cy)/JR, m = Math.hypot(dx,dy);
+    if (m > 1){ dx/=m; dy/=m; }
+    j.dx = dx; j.dy = dy;
+  }
+});
+function joyUp(e){ for (const j of joys) if (j.id === e.pointerId){ j.id = null; j.dx = j.dy = 0; } }
+cv.addEventListener('pointerup', joyUp); cv.addEventListener('pointercancel', joyUp);
 
 function step(dt){
   if (won) return;
@@ -75,7 +101,13 @@ function step(dt){
     const rot = 4.2*dt;
     if (keys[a.l]) a.ang -= rot;
     if (keys[a.r]) a.ang += rot;
-    const target = keys[a.ext] ? ARM_MAX : ARM_MIN;
+    const j = joys[arms.indexOf(a)], m = Math.hypot(j.dx, j.dy);
+    if (j.id !== null && m > 0.3){
+      let diff = Math.atan2(j.dy, j.dx) - a.ang;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      a.ang += Math.sign(diff) * Math.min(Math.abs(diff), 5*dt);
+    }
+    const target = (keys[a.ext] || m > 0.92) ? ARM_MAX : ARM_MIN;
     a.len += Math.sign(target - a.len) * Math.min(Math.abs(target - a.len), 420*dt);
 
     const dx = Math.cos(a.ang), dy = Math.sin(a.ang);
@@ -154,6 +186,17 @@ function draw(){
   const look = body.vx > 5 ? 4 : body.vx < -5 ? -4 : 0;
   ctx.beginPath(); ctx.arc(body.x-7+look, body.y-5, 3, 0, 7); ctx.arc(body.x+7+look, body.y-5, 3, 0, 7); ctx.fill();
   ctx.restore();
+
+  // joysticks
+  for (const j of joys){
+    const h = j.id !== null ? {x:j.cx, y:j.cy} : joyHome(j), col = arms[j.side].color;
+    ctx.globalAlpha = 0.35; ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(h.x, h.y, JR, 0, 7); ctx.fill();
+    ctx.globalAlpha = 0.8; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(h.x, h.y, JR*0.92, 0, 7); ctx.stroke();
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(h.x + j.dx*JR, h.y + j.dy*JR, 26, 0, 7); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
 
   document.getElementById('t').textContent = time.toFixed(1);
   document.getElementById('d').textContent = Math.max(0, Math.round((body.x-100)/40));
